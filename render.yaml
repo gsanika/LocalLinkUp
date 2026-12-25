@@ -10,3 +10,7 @@ services:
     envVars:
       - key: LOCALLINK_DB_PATH
         value: /app/data/locallink.db
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: OPENAI_API_KEY
+        sync: false

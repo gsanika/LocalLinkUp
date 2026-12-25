@@ -487,6 +487,119 @@ app.post('/api/chat', (req, res) => {
   });
 });
 
+app.post('/api/assistant', async (req, res) => {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({
+      error: 'The AI assistant is not configured yet. Add OPENAI_API_KEY in the deployment environment.',
+    });
+  }
+
+  const incoming = req.body?.messages;
+  if (!Array.isArray(incoming) || incoming.length === 0 || incoming.length > 12) {
+    return res.status(400).json({ error: 'Send between 1 and 12 chat messages.' });
+  }
+
+  const messages = [];
+  for (const item of incoming) {
+    if (
+      !item ||
+      (item.role !== 'user' && item.role !== 'assistant') ||
+      typeof item.content !== 'string' ||
+      !item.content.trim() ||
+      item.content.length > 2000
+    ) {
+      return res.status(400).json({ error: 'Each message must contain a valid role and text up to 2,000 characters.' });
+    }
+    messages.push({ role: item.role, content: item.content.trim() });
+  }
+
+  const workers = db
+    .prepare(
+      `SELECT id, name, trade, hourly_rate, rating, reviews_count, eta_minutes, city, verified, available_now
+       FROM workers
+       ORDER BY rating DESC, id ASC
+       LIMIT 30`
+    )
+    .all();
+  const catalog = workers.map((worker) => ({
+    id: worker.id,
+    name: worker.name,
+    service: worker.trade,
+    hourlyRateINR: worker.hourly_rate,
+    rating: worker.rating,
+    reviews: worker.reviews_count,
+    etaMinutes: worker.eta_minutes,
+    city: worker.city,
+    verified: Boolean(worker.verified),
+    availableNow: Boolean(worker.available_now),
+  }));
+
+  let response;
+  try {
+    response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+        temperature: 0.4,
+        max_tokens: 600,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content: `You are LocalLink AI, a friendly assistant for an Indian local-services marketplace. Help users find services, understand how to search/book, and answer general questions briefly. Do not claim a booking was made, contact a worker, or verify anything not in the catalog. Recommend only workers in the provided catalog; never invent worker names, rates, availability, ratings, or locations. If no suitable catalog worker exists, say so and suggest searching for the service. Be concise, ask one clarifying question if needed, and use Indian rupees for prices. Return a JSON object with exactly these fields: {"reply":"plain text response","workerIds":[numeric ids]}. workerIds must contain only catalog IDs relevant to the latest user request and should be empty if no recommendations are appropriate. Catalog: ${JSON.stringify(catalog)}`,
+          },
+          ...messages,
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (error) {
+    console.error('OpenAI assistant request failed:', error);
+    return res.status(502).json({ error: 'The AI assistant could not be reached. Please try again.' });
+  }
+
+  if (!response.ok) {
+    const details = await response.text();
+    console.error(`OpenAI assistant returned ${response.status}: ${details.slice(0, 500)}`);
+    return res.status(502).json({ error: 'The AI assistant could not complete your request. Please try again.' });
+  }
+
+  const completion = await response.json();
+  const content = completion.choices?.[0]?.message?.content;
+  if (typeof content !== 'string') {
+    console.error('OpenAI assistant response did not include message content.');
+    return res.status(502).json({ error: 'The AI assistant returned an invalid response. Please try again.' });
+  }
+
+  let result;
+  try {
+    result = JSON.parse(content);
+  } catch (error) {
+    console.error('Failed to parse OpenAI assistant response:', error);
+    return res.status(502).json({ error: 'The AI assistant returned an invalid response. Please try again.' });
+  }
+
+  const reply = typeof result.reply === 'string' ? result.reply.trim().slice(0, 4000) : '';
+  if (!reply) {
+    console.error('OpenAI assistant response did not include a reply.');
+    return res.status(502).json({ error: 'The AI assistant returned an invalid response. Please try again.' });
+  }
+  const requestedIds = Array.isArray(result.workerIds)
+    ? new Set(result.workerIds.filter((id) => Number.isSafeInteger(id)))
+    : new Set();
+  const recommendations = workers.filter((worker) => requestedIds.has(worker.id));
+
+  res.json({
+    reply,
+    workers: recommendations.map((worker) => serializeWorker(worker)),
+  });
+});
+
 // Serve built frontend in production
 const distDir = join(rootDir, 'dist');
 if (existsSync(distDir)) {

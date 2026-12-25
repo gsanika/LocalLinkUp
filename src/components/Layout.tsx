@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { cn, getInitial } from '@/lib/utils';
+import { AssistantWidget } from '@/components/AssistantWidget';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -294,6 +295,8 @@ export function Layout({ children }: LayoutProps) {
           })}
         </div>
       </nav>
+
+      <AssistantWidget />
     </div>
   );
 }

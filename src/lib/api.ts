@@ -2,6 +2,11 @@ import type { AppLanguage, AppNotification, Booking, UserProfile, Worker } from 
 
 const EMAIL_STORAGE_KEY = 'locallink_user_email';
 
+export interface AssistantMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 function getHeaders(): HeadersInit {
   const email = localStorage.getItem(EMAIL_STORAGE_KEY) || '';
   return {
@@ -109,4 +114,9 @@ export const api = {
       '/api/chat/messages',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+  askAssistant: (messages: AssistantMessage[]) =>
+    request<{ reply: string; workers: Worker[] }>('/api/assistant', {
+      method: 'POST',
+      body: JSON.stringify({ messages }),
+    }),
 };
