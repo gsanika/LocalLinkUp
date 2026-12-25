@@ -6,11 +6,15 @@ Full-stack local services marketplace with SQLite persistence.
 
 ```powershell
 npm install
+Copy-Item .env.example .env
 npm run dev
 ```
 
 - Web: `http://localhost:5173`
 - API: `http://localhost:4000`
+
+Set `RESEND_API_KEY` and `RESEND_FROM_EMAIL` in `.env` before creating accounts. Resend requires
+a verified sender domain for sending to arbitrary email addresses.
 
 ## Production
 
@@ -34,6 +38,24 @@ LOCALLINK_DB_PATH=/app/data/locallink.db
 The included `Dockerfile` builds the frontend and runs the Express server. For durable SQLite
 storage, switch the Render service to a paid plan and attach a persistent disk at `/app/data`.
 
+## Account registration and email
+
+Registration requires a password of at least 12 characters and a verified email address.
+The server stores password hashes and opaque, expiring session/verification tokens; the browser
+uses an HttpOnly session cookie. A welcome email is sent only after the user verifies their
+address.
+
+Email is sent through Resend. Set these server-side environment variables:
+
+- `RESEND_API_KEY`: Resend API key; keep it in the hosting provider's secret settings.
+- `RESEND_FROM_EMAIL`: sender identity on a domain verified in Resend.
+- `PUBLIC_APP_URL`: public application URL used in verification links.
+- `TRUSTED_ORIGINS`: comma-separated allowed browser origins.
+
+The Resend test sender is restricted to approved recipients. To send welcome emails to arbitrary
+users, verify a sender domain first. Resend free-tier limits and availability apply; email delivery
+is not guaranteed while the provider is unconfigured or unavailable.
+
 ## AI assistant
 
 The floating assistant uses the Gemini API. Set `GEMINI_API_KEY` in your hosting provider's
@@ -46,10 +68,10 @@ needs configuration.
 ## CI/CD
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` runs on pushes to `main` and pull
-requests targeting `main`. It installs dependencies, runs the TypeScript and server syntax
-checks, and builds the frontend. Render is configured with `autoDeployTrigger: checksPass`,
+requests targeting `main`. It installs dependencies, runs focused tests, TypeScript and server
+syntax checks, and builds the frontend. Render is configured with `autoDeployTrigger: checksPass`,
 so a connected Render service deploys a commit only after its GitHub checks pass.
 
-Connect the repository's `render.yaml` as a Render Blueprint and set `GEMINI_API_KEY` in the
-service's secret environment variables. Protect the `main` branch in GitHub if merges should
-also require the CI check.
+Connect the repository's `render.yaml` as a Render Blueprint and set `GEMINI_API_KEY`,
+`RESEND_API_KEY`, and `RESEND_FROM_EMAIL` in the service's secret environment variables.
+Protect the `main` branch in GitHub if merges should also require the CI check.

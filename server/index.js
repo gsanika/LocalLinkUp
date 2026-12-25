@@ -1,45 +1,178 @@
+import './load-env.js';
 import express from 'express';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
+import {
+  createToken,
+  hashPassword,
+  hashToken,
+  MIN_PASSWORD_LENGTH,
+  normalizeEmail,
+  SESSION_COOKIE,
+  SESSION_TTL_MS,
+  VERIFICATION_TTL_MS,
+  verifyPassword,
+} from './auth.js';
+import { assertEmailConfigured, sendVerificationEmail, sendWelcomeEmail } from './email.js';
 import { seedDatabase } from './seed.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
 
-// Load .env cleanly without external dependencies
-const envPath = join(rootDir, '.env');
-if (existsSync(envPath)) {
-  const lines = readFileSync(envPath, 'utf8').split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIndex = trimmed.indexOf('=');
-    if (eqIndex === -1) continue;
-    const key = trimmed.slice(0, eqIndex).trim();
-    const val = trimmed.slice(eqIndex + 1).trim();
-    if (!(key in process.env)) process.env[key] = val;
-  }
-}
-
 seedDatabase();
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
+const isProduction = process.env.NODE_ENV === 'production';
 
-app.use(express.json());
+app.set('trust proxy', isProduction ? 1 : false);
+app.use(express.json({ limit: '32kb' }));
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  });
+  if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
+  if (isProduction) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+const trustedOrigins = new Set([
+  'http://localhost:5173',
+  'http://localhost:4000',
+  ...(process.env.TRUSTED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+]);
+
+function checkRequestOrigin(req, res, next) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.get('origin');
+  if (!origin || !trustedOrigins.has(origin)) {
+    return res.status(403).json({ error: 'This request origin is not allowed.' });
+  }
+  next();
+}
+
+app.use('/api', checkRequestOrigin);
+
+const rateLimitBuckets = new Map();
+function rateLimit({ limit, windowMs, key = (req) => req.ip || 'unknown' }) {
+  return (req, res, next) => {
+    const now = Date.now();
+    const bucketKey = `${req.path}:${key(req)}`;
+    let bucket = rateLimitBuckets.get(bucketKey);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      rateLimitBuckets.set(bucketKey, bucket);
+    }
+
+    bucket.count += 1;
+    if (rateLimitBuckets.size > 5000) {
+      for (const [entryKey, entry] of rateLimitBuckets) {
+        if (entry.resetAt <= now) rateLimitBuckets.delete(entryKey);
+      }
+    }
+
+    if (bucket.count > limit) {
+      res.set('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+      return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+    }
+    next();
+  };
+}
+
+function getCookie(req, name) {
+  const prefix = `${name}=`;
+  const entry = (req.headers.cookie || '')
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(prefix));
+  return entry ? entry.slice(prefix.length) : '';
+}
+
+function loadSession(req) {
+  if (req.user) return req.user;
+  const token = getCookie(req, SESSION_COOKIE);
+  if (!token || token.length > 128) return null;
+
+  const session = db
+    .prepare(
+      `SELECT u.*, s.expires_at
+       FROM auth_sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`
+    )
+    .get(hashToken(token));
+  if (!session) return null;
+  if (Date.parse(session.expires_at) <= Date.now() || !session.email_verified_at) {
+    db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(token));
+    return null;
+  }
+
+  delete session.expires_at;
+  req.user = session;
+  return session;
+}
+
+function optionalAuth(req, _res, next) {
+  loadSession(req);
+  next();
+}
+
+function requireAuth(req, res, next) {
+  if (!loadSession(req)) {
+    res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: isProduction, path: '/' });
+    return res.status(401).json({ error: 'Please sign in to continue.' });
+  }
+  next();
+}
 
 function getActiveUser(req) {
-  const emailHeader = req.headers['x-user-email'];
-  if (typeof emailHeader === 'string' && emailHeader.trim()) {
-    const found = db.prepare('SELECT * FROM users WHERE email = ?').get(emailHeader.trim());
-    if (found) return found;
-  }
-  return (
-    db.prepare('SELECT * FROM users WHERE email = ?').get('galgundesanika@gmail.com') ||
-    db.prepare('SELECT * FROM users ORDER BY id ASC LIMIT 1').get()
+  return req.user || null;
+}
+
+function createSession(userId, res) {
+  const token = createToken();
+  db.prepare('INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
+    hashToken(token),
+    userId,
+    new Date(Date.now() + SESSION_TTL_MS).toISOString()
   );
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_TTL_MS,
+  });
+}
+
+function issueVerificationToken(userId) {
+  const token = createToken();
+  db.prepare('DELETE FROM email_verification_tokens WHERE user_id = ?').run(userId);
+  db.prepare(
+    'INSERT INTO email_verification_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)'
+  ).run(
+    hashToken(token),
+    userId,
+    new Date(Date.now() + VERIFICATION_TTL_MS).toISOString()
+  );
+  return token;
+}
+
+const asyncRoute = (handler) => (req, res, next) => {
+  Promise.resolve(handler(req, res, next)).catch(next);
+};
+
+let dummyPasswordHash;
+async function getDummyPasswordHash() {
+  if (!dummyPasswordHash) dummyPasswordHash = await hashPassword('invalid-local-link-password');
+  return dummyPasswordHash;
 }
 
 function serializeWorker(row, favSet = new Set()) {
@@ -95,12 +228,208 @@ function serializeUser(row) {
 }
 
 app.get('/api/health', (_req, res) => {
+  db.prepare('SELECT 1').get();
   res.json({ ok: true, service: 'locallink-ai-api' });
+});
+
+const registrationLimiter = rateLimit({ limit: 5, windowMs: 15 * 60 * 1000 });
+const loginLimiter = rateLimit({ limit: 10, windowMs: 15 * 60 * 1000 });
+const resendLimiter = rateLimit({ limit: 3, windowMs: 15 * 60 * 1000 });
+const verificationLimiter = rateLimit({ limit: 10, windowMs: 15 * 60 * 1000 });
+
+app.post(
+  '/api/auth/register',
+  registrationLimiter,
+  asyncRoute(async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
+    if (!name || name.length > 80 || !email) {
+      return res.status(400).json({ error: 'Enter a name and a valid email address.' });
+    }
+    if (
+      typeof password !== 'string' ||
+      password.length < MIN_PASSWORD_LENGTH ||
+      password.length > 128
+    ) {
+      return res.status(400).json({
+        error: `Use a password between ${MIN_PASSWORD_LENGTH} and 128 characters.`,
+      });
+    }
+
+    try {
+      assertEmailConfigured();
+    } catch (error) {
+      return res.status(503).json({
+        error: 'Account registration is unavailable until the email provider is configured.',
+      });
+    }
+
+    const existing = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (existing?.email_verified_at) {
+      return res.status(409).json({ error: 'An account already exists. Please sign in instead.' });
+    }
+
+    const passwordHash = existing?.password_hash
+      ? existing.password_hash
+      : await hashPassword(password);
+    let userId = existing?.id;
+    if (existing) {
+      if (!existing.password_hash) {
+        db.prepare('UPDATE users SET name = ?, password_hash = ? WHERE id = ?').run(
+          name,
+          passwordHash,
+          existing.id
+        );
+      }
+    } else {
+      const result = db
+        .prepare('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)')
+        .run(name, email, passwordHash);
+      userId = Number(result.lastInsertRowid);
+    }
+
+    const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(userId);
+    const token = issueVerificationToken(userId);
+    try {
+      await sendVerificationEmail({ email: user.email, name: user.name, token });
+    } catch (error) {
+      console.error('Could not send account verification email.');
+      return res.status(502).json({
+        error: 'Your account is pending verification, but the verification email could not be sent. Try again later.',
+      });
+    }
+
+    res.status(202).json({ message: 'Check your email for a verification link.' });
+  })
+);
+
+app.post(
+  '/api/auth/resend-verification',
+  resendLimiter,
+  asyncRoute(async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    if (!email) return res.status(400).json({ error: 'Enter a valid email address.' });
+
+    const user = db
+      .prepare('SELECT id, name, email, email_verified_at FROM users WHERE email = ?')
+      .get(email);
+    if (!user || user.email_verified_at) {
+      return res.status(202).json({ message: 'If verification is still needed, a new link will be sent.' });
+    }
+
+    try {
+      assertEmailConfigured();
+    } catch (error) {
+      return res.status(503).json({
+        error: 'Account registration is unavailable until the email provider is configured.',
+      });
+    }
+    try {
+      const token = issueVerificationToken(user.id);
+      await sendVerificationEmail({ email: user.email, name: user.name, token });
+    } catch (error) {
+      console.error('Could not resend account verification email.');
+      return res.status(502).json({ error: 'The verification email could not be sent. Please try again later.' });
+    }
+
+    res.status(202).json({ message: 'If verification is still needed, a new link will be sent.' });
+  })
+);
+
+app.post(
+  '/api/auth/login',
+  loginLimiter,
+  asyncRoute(async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
+    if (!email || typeof password !== 'string' || password.length > 128) {
+      return res.status(400).json({ error: 'Enter a valid email address and password.' });
+    }
+
+    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    const passwordHash = user?.password_hash || (await getDummyPasswordHash());
+    const passwordMatches = await verifyPassword(password, passwordHash);
+    if (!user || !user.password_hash || !passwordMatches) {
+      return res.status(401).json({ error: 'Email or password is incorrect.' });
+    }
+    if (!user.email_verified_at) {
+      return res.status(403).json({ error: 'Verify your email before signing in.' });
+    }
+
+    createSession(user.id, res);
+    res.json({ user: serializeUser(user) });
+  })
+);
+
+app.post('/api/auth/verify-email', verificationLimiter, asyncRoute(async (req, res) => {
+  const token = typeof req.body?.token === 'string' ? req.body.token : '';
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({ error: 'This verification link is invalid or expired.' });
+  }
+
+  const tokenHash = hashToken(token);
+  const pending = db
+    .prepare(
+      `SELECT t.user_id, t.expires_at, u.email
+       FROM email_verification_tokens t
+       JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = ?`
+    )
+    .get(tokenHash);
+  if (!pending || Date.parse(pending.expires_at) <= Date.now()) {
+    if (pending) db.prepare('DELETE FROM email_verification_tokens WHERE token_hash = ?').run(tokenHash);
+    return res.status(410).json({ error: 'This verification link is invalid or expired. Request a new one.' });
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      "UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?"
+    ).run(new Date().toISOString(), pending.user_id);
+    db.prepare('DELETE FROM email_verification_tokens WHERE token_hash = ?').run(tokenHash);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(pending.user_id);
+  createSession(user.id, res);
+  let welcomeEmailSent = false;
+  try {
+    await sendWelcomeEmail({ email: user.email, name: user.name });
+    welcomeEmailSent = true;
+  } catch (error) {
+    console.error('Email verified, but the welcome email could not be sent.');
+  }
+
+  res.json({ user: serializeUser(user), welcomeEmailSent });
+}));
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = getCookie(req, SESSION_COOKIE);
+  if (token && token.length <= 128) {
+    db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(token));
+  }
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    path: '/',
+  });
+  res.json({ ok: true });
+});
+
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' && /^\/workers(?:\/\d+)?$/.test(req.path)) {
+    return optionalAuth(req, res, next);
+  }
+  return requireAuth(req, res, next);
 });
 
 app.get('/api/profile', (req, res) => {
   const user = getActiveUser(req);
-  if (!user) return res.status(404).json({ error: 'User not found' });
   res.json({ user: serializeUser(user) });
 });
 
@@ -163,23 +492,6 @@ app.post('/api/profile/switch-customer', (req, res) => {
   db.prepare("UPDATE users SET role = 'customer' WHERE id = ?").run(user.id);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   res.json({ user: serializeUser(updated) });
-});
-
-app.post('/api/auth/login', (req, res) => {
-  const { name, email } = req.body || {};
-  const cleanEmail =
-    typeof email === 'string' && email.trim()
-      ? email.trim().toLowerCase()
-      : 'galgundesanika@gmail.com';
-  let user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
-  if (!user) {
-    const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : 'Guest User';
-    const result = db
-      .prepare('INSERT INTO users (name, email, role, language) VALUES (?, ?, ?, ?)')
-      .run(cleanName, cleanEmail, 'customer', 'mr');
-    user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
-  }
-  res.json({ user: serializeUser(user) });
 });
 
 app.get('/api/favorites', (req, res) => {
@@ -396,10 +708,10 @@ app.get('/api/chat/messages', (req, res) => {
     .prepare(
       `SELECT id, conversation_id, sender_type, text, created_at
        FROM chat_messages
-       WHERE conversation_id = ?
+       WHERE user_id = ? AND conversation_id = ?
        ORDER BY id ASC`
     )
-    .all(conversationId);
+    .all(req.user.id, conversationId);
 
   res.json({
     messages: rows.map((row) => {
@@ -432,9 +744,9 @@ app.post('/api/chat/messages', (req, res) => {
 
   const result = db
     .prepare(
-      'INSERT INTO chat_messages (conversation_id, sender_type, text) VALUES (?, ?, ?)'
+      'INSERT INTO chat_messages (user_id, conversation_id, sender_type, text) VALUES (?, ?, ?, ?)'
     )
-    .run(conversationId, sender, text);
+    .run(req.user.id, conversationId, sender, text);
 
   const row = db
     .prepare(
@@ -487,7 +799,11 @@ app.post('/api/chat', (req, res) => {
   });
 });
 
-app.post('/api/assistant', async (req, res) => {
+app.post('/api/assistant', rateLimit({
+  limit: 10,
+  windowMs: 60 * 60 * 1000,
+  key: (req) => String(req.user.id),
+}), async (req, res) => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return res.status(503).json({
@@ -618,6 +934,22 @@ app.post('/api/assistant', async (req, res) => {
   });
 });
 
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body is too large.' });
+  }
+  if (error instanceof SyntaxError && Object.prototype.hasOwnProperty.call(error, 'body')) {
+    return res.status(400).json({ error: 'Request body must be valid JSON.' });
+  }
+  console.error('Unhandled API error:', error);
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
+});
+
+const now = new Date().toISOString();
+db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(now);
+db.prepare('DELETE FROM email_verification_tokens WHERE expires_at <= ?').run(now);
+
 // Serve built frontend in production
 const distDir = join(rootDir, 'dist');
 if (existsSync(distDir)) {
@@ -628,6 +960,11 @@ if (existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`LocalLink AI API running on http://localhost:${PORT}`);
-});
+export { app };
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  app.listen(PORT, () => {
+    console.log(`LocalLink AI API running on http://localhost:${PORT}`);
+  });
+}

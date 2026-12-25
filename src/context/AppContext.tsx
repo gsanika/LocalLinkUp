@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '@/lib/api';
+import { ApiError, api } from '@/lib/api';
 import type { AppLanguage, AppNotification, UserProfile, Worker } from '@/types';
 
 interface AppContextValue {
@@ -25,8 +25,10 @@ interface AppContextValue {
   }) => Promise<void>;
   switchToCustomer: () => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
-  logout: () => void;
-  login: (payload: { name?: string; email: string }) => Promise<void>;
+  logout: () => Promise<void>;
+  register: (payload: { name: string; email: string; password: string }) => Promise<void>;
+  resendVerification: (email: string) => Promise<void>;
+  login: (payload: { email: string; password: string }) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -68,15 +70,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const verificationToken = new URLSearchParams(window.location.hash.slice(1)).get('verify');
+    const clearVerificationToken = () => {
+      if (!verificationToken) return;
+      window.history.replaceState(
+        {},
+        document.title,
+        `${window.location.pathname}${window.location.search}`
+      );
+    };
+
     (async () => {
       try {
-        const [profileRes, favRes, notifRes] = await Promise.all([
-          api.getProfile(),
+        const verification = verificationToken
+          ? await api.verifyEmail(verificationToken)
+          : null;
+        const profileRes = verification || (await api.getProfile());
+        if (!active) return;
+        clearVerificationToken();
+        setUser(profileRes.user);
+        setIsSignedOut(false);
+
+        const [favRes, notifRes] = await Promise.all([
           api.getFavorites(),
           api.getNotifications(),
         ]);
         if (!active) return;
-        setUser(profileRes.user);
         setFavorites(favRes.favorites);
         setNotifications(notifRes.notifications);
         const savedLang = localStorage.getItem('locallink_language') as AppLanguage | null;
@@ -84,8 +103,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (i18n.language !== effectiveLang) {
           await i18n.changeLanguage(effectiveLang);
         }
+        if (verification) {
+          showToast(
+            verification.welcomeEmailSent
+              ? t('auth.welcomeSent')
+              : t('auth.welcomeNotSent')
+          );
+        }
       } catch (err) {
-        console.error('Failed to bootstrap app:', err);
+        if (!active) return;
+        clearVerificationToken();
+        if (err instanceof ApiError && err.status === 401) {
+          setUser(null);
+          setFavorites([]);
+          setNotifications([]);
+          setIsSignedOut(true);
+        } else {
+          console.error('Failed to bootstrap app:', err);
+          setToast(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load your account. Please try again.'
+          );
+          setIsSignedOut(true);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -93,7 +134,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [i18n]);
+  }, [i18n, showToast, t]);
 
   const updateName = useCallback(
     async (name: string) => {
@@ -150,13 +191,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, unreadNotifications: 0 } : prev));
   }, []);
 
-  const logout = useCallback(() => {
-    api.clearSessionEmail();
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch (err) {
+      console.error('Could not revoke the server session:', err);
+      showToast('Could not confirm sign out with the server. Please try again.');
+    }
+    setUser(null);
+    setFavorites([]);
+    setNotifications([]);
     setIsSignedOut(true);
+  }, [showToast]);
+
+  const register = useCallback(
+    async (payload: { name: string; email: string; password: string }) => {
+      await api.register(payload);
+    },
+    []
+  );
+
+  const resendVerification = useCallback(async (email: string) => {
+    await api.resendVerification(email);
   }, []);
 
   const login = useCallback(
-    async (payload: { name?: string; email: string }) => {
+    async (payload: { email: string; password: string }) => {
       const res = await api.login(payload);
       setUser(res.user);
       setIsSignedOut(false);
@@ -185,6 +245,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         switchToCustomer,
         markAllNotificationsRead,
         logout,
+        register,
+        resendVerification,
         login,
       }}
     >

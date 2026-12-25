@@ -2,21 +2,58 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '@/context/AppContext';
 
+type AuthMode = 'register' | 'login';
+
 export function AuthPage() {
   const { t } = useTranslation();
-  const { login } = useApp();
-  const [name, setName] = useState('Sanika Galgunde');
-  const [email, setEmail] = useState('galgundesanika@gmail.com');
+  const { login, register, resendVerification } = useApp();
+  const [mode, setMode] = useState<AuthMode>('register');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
     setSubmitting(true);
+    setNotice('');
+    setError('');
     try {
-      await login({ name, email });
+      if (mode === 'register') {
+        await register({ name, email, password });
+        setNotice(`${t('auth.checkInbox')} ${t('auth.accountPending')}`);
+        setPassword('');
+      } else {
+        await login({ email, password });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.error'));
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleResend = async () => {
+    setResending(true);
+    setNotice('');
+    setError('');
+    try {
+      await resendVerification(email);
+      setNotice(t('auth.verificationSent'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const changeMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setNotice('');
+    setError('');
   };
 
   return (
@@ -32,50 +69,114 @@ export function AuthPage() {
           </div>
         </div>
 
-        <h2 className="text-lg font-bold text-foreground">{t('auth.welcome')}</h2>
-        <p className="text-xs text-muted-foreground mt-1 mb-5">{t('auth.subtitle')}</p>
+        <h2 className="text-lg font-bold text-foreground">
+          {mode === 'register' ? t('auth.createAccountTitle') : t('auth.signInTitle')}
+        </h2>
+        <p className="text-xs text-muted-foreground mt-1 mb-5">
+          {mode === 'register'
+            ? t('auth.createAccountSubtitle')
+            : t('auth.signInSubtitle')}
+        </p>
 
         <form onSubmit={handleSubmit} className="space-y-3">
+          {mode === 'register' && (
+            <div>
+              <label htmlFor="auth-name" className="text-xs font-medium text-foreground block mb-1">
+                {t('auth.nameLabel')}
+              </label>
+              <input
+                id="auth-name"
+                type="text"
+                autoComplete="name"
+                maxLength={80}
+                required
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className="w-full h-10 rounded-md border border-input bg-transparent px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+            </div>
+          )}
           <div>
-            <label className="text-xs font-medium text-foreground block mb-1">
-              {t('auth.nameLabel')}
-            </label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full h-9 rounded-md border border-input bg-transparent px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium text-foreground block mb-1">
+            <label htmlFor="auth-email" className="text-xs font-medium text-foreground block mb-1">
               {t('auth.emailLabel')}
             </label>
             <input
+              id="auth-email"
               type="email"
+              autoComplete="email"
+              maxLength={254}
               required
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full h-9 rounded-md border border-input bg-transparent px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              onChange={(event) => setEmail(event.target.value)}
+              className="w-full h-10 rounded-md border border-input bg-transparent px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
+          <div>
+            <label htmlFor="auth-password" className="text-xs font-medium text-foreground block mb-1">
+              {t('auth.passwordLabel')}
+            </label>
+            <input
+              id="auth-password"
+              type="password"
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+              minLength={12}
+              maxLength={128}
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className="w-full h-10 rounded-md border border-input bg-transparent px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            />
+            {mode === 'register' && (
+              <p className="mt-1 text-[11px] text-muted-foreground">{t('auth.passwordHint')}</p>
+            )}
+          </div>
+
+          {error && (
+            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {error}
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="rounded-md bg-secondary px-3 py-2 text-xs text-foreground">
+              {notice}
+            </p>
+          )}
+
           <button
             type="submit"
             disabled={submitting}
-            className="w-full h-9 rounded-md bg-primary text-white text-sm font-medium hover:bg-primary/90 shadow transition-colors disabled:opacity-60"
+            className="w-full h-10 rounded-md bg-primary text-white text-sm font-medium hover:bg-primary/90 shadow transition-colors disabled:opacity-60"
           >
-            {t('auth.signInBtn')}
+            {submitting
+              ? t('auth.pleaseWait')
+              : mode === 'register'
+                ? t('auth.createAccountBtn')
+                : t('auth.signInBtn')}
           </button>
         </form>
 
-        <button
-          type="button"
-          onClick={() => login({ name: 'Sanika Galgunde', email: 'galgundesanika@gmail.com' })}
-          className="w-full h-9 mt-3 rounded-md border border-input text-xs font-medium text-foreground hover:bg-muted transition-colors"
-        >
-          {t('auth.demoBtn')}
-        </button>
+        <div className="mt-4 flex flex-col items-center gap-2">
+          {mode === 'login' && (
+            <button
+              type="button"
+              disabled={resending || !email}
+              onClick={handleResend}
+              className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+            >
+              {resending ? t('auth.sending') : t('auth.resendVerification')}
+            </button>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {mode === 'register' ? t('auth.alreadyHaveAccount') : t('auth.newAccount')}{' '}
+            <button
+              type="button"
+              onClick={() => changeMode(mode === 'register' ? 'login' : 'register')}
+              className="font-semibold text-primary hover:underline"
+            >
+              {mode === 'register' ? t('auth.signInLink') : t('auth.createAccountLink')}
+            </button>
+          </p>
+        </div>
       </div>
     </div>
   );

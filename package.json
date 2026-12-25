@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "node --no-warnings server/index.js",
     "typecheck": "tsc --noEmit",
-    "seed": "node --no-warnings server/seed.js"
+    "seed": "node --no-warnings server/seed.js",
+    "test": "node --test"
   },
   "dependencies": {
     "clsx": "^2.1.1",

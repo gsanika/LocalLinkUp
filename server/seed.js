@@ -5,33 +5,15 @@ export function seedDatabase({ reset = false } = {}) {
 
   if (reset) {
     db.exec(`
+      DELETE FROM auth_sessions;
+      DELETE FROM email_verification_tokens;
+      DELETE FROM chat_messages;
       DELETE FROM notifications;
       DELETE FROM bookings;
       DELETE FROM favorites;
       DELETE FROM workers;
       DELETE FROM users;
     `);
-  }
-
-  let user = db
-    .prepare('SELECT * FROM users WHERE email = ?')
-    .get('galgundesanika@gmail.com');
-
-  if (!user) {
-    const res = db
-      .prepare(
-        `INSERT INTO users (name, email, role, language, phone, city)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        'Sanika Galgunde',
-        'galgundesanika@gmail.com',
-        'customer',
-        'mr',
-        '+91 98220 12345',
-        'Pune'
-      );
-    user = db.prepare('SELECT * FROM users WHERE id = ?').get(res.lastInsertRowid);
   }
 
   const workerCount = db.prepare('SELECT COUNT(*) as count FROM workers').get().count;
@@ -235,78 +217,6 @@ export function seedDatabase({ reset = false } = {}) {
     }
   }
 
-  const favCount = db
-    .prepare('SELECT COUNT(*) as count FROM favorites WHERE user_id = ?')
-    .get(user.id).count;
-
-  if (favCount === 0) {
-    const ravi = db.prepare('SELECT id FROM workers WHERE name = ?').get('Ravi Kumar');
-    const suresh = db.prepare('SELECT id FROM workers WHERE name = ?').get('Suresh Patil');
-    const insertFav = db.prepare(
-      'INSERT OR IGNORE INTO favorites (user_id, worker_id) VALUES (?, ?)'
-    );
-    if (ravi) insertFav.run(user.id, ravi.id);
-    if (suresh) insertFav.run(user.id, suresh.id);
-  }
-
-  const notifCount = db
-    .prepare('SELECT COUNT(*) as count FROM notifications WHERE user_id = ?')
-    .get(user.id).count;
-
-  if (notifCount === 0) {
-    const insertNotif = db.prepare(
-      'INSERT INTO notifications (user_id, title, body, read) VALUES (?, ?, ?, ?)'
-    );
-    insertNotif.run(
-      user.id,
-      'Ravi Kumar is available now',
-      'Your favorite Electrician can reach you in 15 mins.',
-      0
-    );
-    insertNotif.run(
-      user.id,
-      'Welcome to LocalLink AI',
-      'Save trusted workers and switch language anytime in Profile Settings.',
-      0
-    );
-  }
-
-  const bookingCount = db
-    .prepare('SELECT COUNT(*) as count FROM bookings WHERE user_id = ?')
-    .get(user.id).count;
-
-  if (bookingCount === 0) {
-    const ravi = db.prepare('SELECT id, hourly_rate FROM workers WHERE name = ?').get('Ravi Kumar');
-    if (ravi) {
-      db.prepare(
-        `INSERT INTO bookings (user_id, worker_id, service_date, service_time, address, notes, estimated_total, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        user.id,
-        ravi.id,
-        '2026-12-26',
-        '10:30 AM',
-        'Kothrud, Pune',
-        'Check living room MCB trip and fan regulator',
-        ravi.hourly_rate,
-        'Confirmed'
-      );
-    }
-  }
-
-  const chatCount = db.prepare('SELECT COUNT(*) as count FROM chat_messages').get().count;
-  if (chatCount === 0) {
-    const insertChat = db.prepare(
-      'INSERT INTO chat_messages (conversation_id, sender_type, text) VALUES (?, ?, ?)'
-    );
-    insertChat.run(
-      'sanika',
-      'me',
-      'HI sanika, are you ready to work in my home as a maid'
-    );
-    insertChat.run('sanika', 'them', 'hi');
-    insertChat.run('sanika', 'them', 'yes i am ready');
-  }
 }
 
 const isMain = process.argv[1] && process.argv[1].endsWith('seed.js');

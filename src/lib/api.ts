@@ -1,23 +1,25 @@
 import type { AppLanguage, AppNotification, Booking, UserProfile, Worker } from '@/types';
 
-const EMAIL_STORAGE_KEY = 'locallink_user_email';
-
 export interface AssistantMessage {
   role: 'user' | 'assistant';
   content: string;
 }
 
 function getHeaders(): HeadersInit {
-  const email = localStorage.getItem(EMAIL_STORAGE_KEY) || '';
-  return {
-    'Content-Type': 'application/json',
-    ...(email ? { 'x-user-email': email } : {}),
-  };
+  return { 'Content-Type': 'application/json' };
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...options,
+    credentials: 'same-origin',
     headers: {
       ...getHeaders(),
       ...(options.headers || {}),
@@ -31,7 +33,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // ignore non-json errors
     }
-    throw new Error(message);
+    throw new ApiError(message, res.status);
   }
   return res.json() as Promise<T>;
 }
@@ -62,15 +64,27 @@ export const api = {
     request<{ user: UserProfile }>('/api/profile/switch-customer', {
       method: 'POST',
     }),
-  login: async (payload: { name?: string; email: string }) => {
-    const data = await request<{ user: UserProfile }>('/api/auth/login', {
+  register: (payload: { name: string; email: string; password: string }) =>
+    request<{ message: string }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
-    localStorage.setItem(EMAIL_STORAGE_KEY, data.user.email);
-    return data;
-  },
-  clearSessionEmail: () => localStorage.removeItem(EMAIL_STORAGE_KEY),
+    }),
+  login: (payload: { email: string; password: string }) =>
+    request<{ user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  verifyEmail: (token: string) =>
+    request<{ user: UserProfile; welcomeEmailSent: boolean }>('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  resendVerification: (email: string) =>
+    request<{ message: string }>('/api/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   getFavorites: () => request<{ favorites: Worker[] }>('/api/favorites'),
   toggleFavorite: (workerId: number) =>
     request<{ workerId: number; isFavorite: boolean; favorites: Worker[] }>(
