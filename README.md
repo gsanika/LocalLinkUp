@@ -35,9 +35,9 @@ deployments and restarts.
 
 ## AI assistant
 
-The floating assistant uses the OpenAI Chat Completions API. Set `OPENAI_API_KEY` in your
-hosting provider's secret environment variables; the key is only used by the server and must
-never be added to frontend code or committed. `OPENAI_MODEL` defaults to `gpt-4o-mini`.
-User prompts and a limited worker catalog are sent to OpenAI to generate answers and service
+The floating assistant uses the Gemini API. Set `GEMINI_API_KEY` in your hosting provider's
+secret environment variables; the key is only used by the server and must never be added to
+frontend code or committed. `GEMINI_MODEL` defaults to `gemini-2.5-flash`.
+User prompts and a limited worker catalog are sent to Google to generate answers and service
 recommendations. Without the key, the rest of the app works and the assistant reports that it
 needs configuration.
