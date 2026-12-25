@@ -27,6 +27,10 @@ const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const isProduction = process.env.NODE_ENV === 'production';
 
+function isEmailVerificationRequired() {
+  return process.env.REQUIRE_EMAIL_VERIFICATION === 'true';
+}
+
 app.set('trust proxy', isProduction ? 1 : false);
 app.use(express.json({ limit: '32kb' }));
 app.use((req, res, next) => {
@@ -109,7 +113,10 @@ function loadSession(req) {
     )
     .get(hashToken(token));
   if (!session) return null;
-  if (Date.parse(session.expires_at) <= Date.now() || !session.email_verified_at) {
+  if (
+    Date.parse(session.expires_at) <= Date.now() ||
+    (isEmailVerificationRequired() && !session.email_verified_at)
+  ) {
     db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(token));
     return null;
   }
@@ -232,6 +239,10 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'locallink-ai-api' });
 });
 
+app.get('/api/auth/config', (_req, res) => {
+  res.json({ emailVerificationRequired: isEmailVerificationRequired() });
+});
+
 const registrationLimiter = rateLimit({ limit: 5, windowMs: 15 * 60 * 1000 });
 const loginLimiter = rateLimit({ limit: 10, windowMs: 15 * 60 * 1000 });
 const resendLimiter = rateLimit({ limit: 3, windowMs: 15 * 60 * 1000 });
@@ -257,17 +268,26 @@ app.post(
       });
     }
 
-    try {
-      assertEmailConfigured();
-    } catch (error) {
-      return res.status(503).json({
-        error: 'Account registration is unavailable until the email provider is configured.',
-      });
+    const requireEmailVerification = isEmailVerificationRequired();
+    if (requireEmailVerification) {
+      try {
+        assertEmailConfigured();
+      } catch (error) {
+        return res.status(503).json({
+          error: 'Account registration is unavailable until the email provider is configured.',
+        });
+      }
     }
 
     const existing = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
     if (existing?.email_verified_at) {
       return res.status(409).json({ error: 'An account already exists. Please sign in instead.' });
+    }
+    if (!requireEmailVerification && existing?.password_hash) {
+      const passwordMatches = await verifyPassword(password, existing.password_hash);
+      if (!passwordMatches) {
+        return res.status(409).json({ error: 'An account already exists. Please sign in instead.' });
+      }
     }
 
     const passwordHash = existing?.password_hash
@@ -289,18 +309,29 @@ app.post(
       userId = Number(result.lastInsertRowid);
     }
 
-    const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(userId);
-    const token = issueVerificationToken(userId);
-    try {
-      await sendVerificationEmail({ email: user.email, name: user.name, token });
-    } catch (error) {
-      console.error('Could not send account verification email.');
-      return res.status(502).json({
-        error: 'Your account is pending verification, but the verification email could not be sent. Try again later.',
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (requireEmailVerification) {
+      const token = issueVerificationToken(userId);
+      try {
+        await sendVerificationEmail({ email: user.email, name: user.name, token });
+      } catch (error) {
+        console.error('Could not send account verification email.');
+        return res.status(502).json({
+          error: 'Your account is pending verification, but the verification email could not be sent. Try again later.',
+        });
+      }
+
+      return res.status(202).json({
+        message: 'Check your email for a verification link.',
+        emailVerificationRequired: true,
       });
     }
 
-    res.status(202).json({ message: 'Check your email for a verification link.' });
+    createSession(userId, res);
+    res.status(existing ? 200 : 201).json({
+      user: serializeUser(user),
+      emailVerificationRequired: false,
+    });
   })
 );
 
@@ -308,6 +339,9 @@ app.post(
   '/api/auth/resend-verification',
   resendLimiter,
   asyncRoute(async (req, res) => {
+    if (!isEmailVerificationRequired()) {
+      return res.status(409).json({ error: 'Email verification is disabled for this service.' });
+    }
     const email = normalizeEmail(req.body?.email);
     if (!email) return res.status(400).json({ error: 'Enter a valid email address.' });
 
@@ -353,7 +387,7 @@ app.post(
     if (!user || !user.password_hash || !passwordMatches) {
       return res.status(401).json({ error: 'Email or password is incorrect.' });
     }
-    if (!user.email_verified_at) {
+    if (isEmailVerificationRequired() && !user.email_verified_at) {
       return res.status(403).json({ error: 'Verify your email before signing in.' });
     }
 

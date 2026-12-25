@@ -17,6 +17,8 @@ services:
         sync: false
       - key: RESEND_FROM_EMAIL
         sync: false
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: false
       - key: PUBLIC_APP_URL
         value: https://locallink-ai.onrender.com
       - key: TRUSTED_ORIGINS

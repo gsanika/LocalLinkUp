@@ -64,11 +64,16 @@ export const api = {
     request<{ user: UserProfile }>('/api/profile/switch-customer', {
       method: 'POST',
     }),
+  getAuthConfig: () =>
+    request<{ emailVerificationRequired: boolean }>('/api/auth/config'),
   register: (payload: { name: string; email: string; password: string }) =>
-    request<{ message: string }>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    request<{ message?: string; user?: UserProfile; emailVerificationRequired: boolean }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
   login: (payload: { email: string; password: string }) =>
     request<{ user: UserProfile }>('/api/auth/login', {
       method: 'POST',

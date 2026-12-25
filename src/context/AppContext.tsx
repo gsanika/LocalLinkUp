@@ -9,6 +9,7 @@ interface AppContextValue {
   notifications: AppNotification[];
   loading: boolean;
   isSignedOut: boolean;
+  emailVerificationRequired: boolean;
   toast: string | null;
   showToast: (message: string) => void;
   refreshProfile: () => Promise<void>;
@@ -26,7 +27,7 @@ interface AppContextValue {
   switchToCustomer: () => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   logout: () => Promise<void>;
-  register: (payload: { name: string; email: string; password: string }) => Promise<void>;
+  register: (payload: { name: string; email: string; password: string }) => Promise<boolean>;
   resendVerification: (email: string) => Promise<void>;
   login: (payload: { email: string; password: string }) => Promise<void>;
 }
@@ -40,6 +41,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSignedOut, setIsSignedOut] = useState(false);
+  const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -82,6 +84,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     (async () => {
       try {
+        const authConfig = await api.getAuthConfig();
+        if (!active) return;
+        setEmailVerificationRequired(authConfig.emailVerificationRequired);
         const verification = verificationToken
           ? await api.verifyEmail(verificationToken)
           : null;
@@ -206,9 +211,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const register = useCallback(
     async (payload: { name: string; email: string; password: string }) => {
-      await api.register(payload);
+      const result = await api.register(payload);
+      if (result.user) {
+        setUser(result.user);
+        setIsSignedOut(false);
+        await Promise.all([refreshFavorites(), refreshNotifications()]);
+        showToast(t('auth.accountCreated'));
+      }
+      return result.emailVerificationRequired;
     },
-    []
+    [refreshFavorites, refreshNotifications, showToast, t]
   );
 
   const resendVerification = useCallback(async (email: string) => {
@@ -233,6 +245,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         notifications,
         loading,
         isSignedOut,
+        emailVerificationRequired,
         toast,
         showToast,
         refreshProfile,

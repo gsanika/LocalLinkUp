@@ -6,7 +6,7 @@ type AuthMode = 'register' | 'login';
 
 export function AuthPage() {
   const { t } = useTranslation();
-  const { login, register, resendVerification } = useApp();
+  const { login, register, resendVerification, emailVerificationRequired } = useApp();
   const [mode, setMode] = useState<AuthMode>('register');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -23,8 +23,10 @@ export function AuthPage() {
     setError('');
     try {
       if (mode === 'register') {
-        await register({ name, email, password });
-        setNotice(`${t('auth.checkInbox')} ${t('auth.accountPending')}`);
+        const verificationRequired = await register({ name, email, password });
+        if (verificationRequired) {
+          setNotice(`${t('auth.checkInbox')} ${t('auth.accountPending')}`);
+        }
         setPassword('');
       } else {
         await login({ email, password });
@@ -74,8 +76,16 @@ export function AuthPage() {
         </h2>
         <p className="text-xs text-muted-foreground mt-1 mb-5">
           {mode === 'register'
-            ? t('auth.createAccountSubtitle')
-            : t('auth.signInSubtitle')}
+            ? t(
+                emailVerificationRequired
+                  ? 'auth.createAccountSubtitle'
+                  : 'auth.createAccountNoVerificationSubtitle'
+              )
+            : t(
+                emailVerificationRequired
+                  ? 'auth.signInSubtitle'
+                  : 'auth.signInNoVerificationSubtitle'
+              )}
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -156,7 +166,7 @@ export function AuthPage() {
         </form>
 
         <div className="mt-4 flex flex-col items-center gap-2">
-          {mode === 'login' && (
+          {mode === 'login' && emailVerificationRequired && (
             <button
               type="button"
               disabled={resending || !email}

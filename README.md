@@ -40,21 +40,26 @@ storage, switch the Render service to a paid plan and attach a persistent disk a
 
 ## Account registration and email
 
-Registration requires a password of at least 12 characters and a verified email address.
-The server stores password hashes and opaque, expiring session/verification tokens; the browser
-uses an HttpOnly session cookie. A welcome email is sent only after the user verifies their
-address.
+Registration requires a password of at least 12 characters. By default, accounts can be used
+immediately without email verification; the server stores password hashes and opaque sessions,
+and the browser uses an HttpOnly session cookie. In this mode, email addresses are not confirmed
+and no verification or welcome emails are sent.
+
+Set `REQUIRE_EMAIL_VERIFICATION=true` to require verified addresses. In that mode, the server
+stores expiring verification tokens and sends the welcome email after successful verification.
+Use this only after configuring a sender that can deliver to your users.
 
 Email is sent through Resend. Set these server-side environment variables:
 
 - `RESEND_API_KEY`: Resend API key; keep it in the hosting provider's secret settings.
 - `RESEND_FROM_EMAIL`: sender identity on a domain verified in Resend.
+- `REQUIRE_EMAIL_VERIFICATION`: set to `true` to require email verification; defaults to `false`.
 - `PUBLIC_APP_URL`: public application URL used in verification links.
 - `TRUSTED_ORIGINS`: comma-separated allowed browser origins.
 
-The Resend test sender is restricted to approved recipients. To send welcome emails to arbitrary
-users, verify a sender domain first. Resend free-tier limits and availability apply; email delivery
-is not guaranteed while the provider is unconfigured or unavailable.
+The Resend test sender is restricted to approved recipients. To send emails to arbitrary users,
+verify a sender domain first. Resend free-tier limits and availability apply; email delivery is
+not guaranteed while the provider is unconfigured or unavailable.
 
 ## AI assistant
 
