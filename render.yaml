@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: locallink-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    disk:
+      name: locallink-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: LOCALLINK_DB_PATH
+        value: /app/data/locallink.db

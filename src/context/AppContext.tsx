@@ -1,0 +1,208 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { api } from '@/lib/api';
+import type { AppLanguage, AppNotification, UserProfile, Worker } from '@/types';
+
+interface AppContextValue {
+  user: UserProfile | null;
+  favorites: Worker[];
+  notifications: AppNotification[];
+  loading: boolean;
+  isSignedOut: boolean;
+  toast: string | null;
+  showToast: (message: string) => void;
+  refreshProfile: () => Promise<void>;
+  refreshFavorites: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
+  updateName: (name: string) => Promise<void>;
+  changeLanguage: (language: AppLanguage) => Promise<void>;
+  toggleFavorite: (workerId: number) => Promise<boolean>;
+  joinAsWorker: (payload: {
+    skill: string;
+    hourlyRate: number;
+    bio: string;
+    city: string;
+  }) => Promise<void>;
+  switchToCustomer: () => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  logout: () => void;
+  login: (payload: { name?: string; email: string }) => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const { i18n, t } = useTranslation();
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [favorites, setFavorites] = useState<Worker[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [isSignedOut, setIsSignedOut] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev));
+    }, 2600);
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    const data = await api.getProfile();
+    setUser(data.user);
+    if (data.user.language && i18n.language !== data.user.language) {
+      await i18n.changeLanguage(data.user.language);
+      localStorage.setItem('locallink_language', data.user.language);
+    }
+  }, [i18n]);
+
+  const refreshFavorites = useCallback(async () => {
+    const data = await api.getFavorites();
+    setFavorites(data.favorites);
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    const data = await api.getNotifications();
+    setNotifications(data.notifications);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [profileRes, favRes, notifRes] = await Promise.all([
+          api.getProfile(),
+          api.getFavorites(),
+          api.getNotifications(),
+        ]);
+        if (!active) return;
+        setUser(profileRes.user);
+        setFavorites(favRes.favorites);
+        setNotifications(notifRes.notifications);
+        const savedLang = localStorage.getItem('locallink_language') as AppLanguage | null;
+        const effectiveLang = savedLang || profileRes.user.language || 'mr';
+        if (i18n.language !== effectiveLang) {
+          await i18n.changeLanguage(effectiveLang);
+        }
+      } catch (err) {
+        console.error('Failed to bootstrap app:', err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [i18n]);
+
+  const updateName = useCallback(
+    async (name: string) => {
+      const res = await api.updateProfile({ name });
+      setUser(res.user);
+      showToast(t('profile.nameSaved'));
+    },
+    [showToast, t]
+  );
+
+  const changeLanguage = useCallback(
+    async (language: AppLanguage) => {
+      localStorage.setItem('locallink_language', language);
+      await i18n.changeLanguage(language);
+      try {
+        const res = await api.updateProfile({ language });
+        setUser(res.user);
+      } catch (err) {
+        console.error('Failed to persist language:', err);
+      }
+    },
+    [i18n]
+  );
+
+  const toggleFavorite = useCallback(
+    async (workerId: number) => {
+      const res = await api.toggleFavorite(workerId);
+      setFavorites(res.favorites);
+      setUser((prev) => (prev ? { ...prev, favoritesCount: res.favorites.length } : prev));
+      showToast(res.isFavorite ? t('profile.favoriteAdded') : t('profile.favoriteRemoved'));
+      return res.isFavorite;
+    },
+    [showToast, t]
+  );
+
+  const joinAsWorker = useCallback(
+    async (payload: { skill: string; hourlyRate: number; bio: string; city: string }) => {
+      const res = await api.joinAsWorker(payload);
+      setUser(res.user);
+      await refreshNotifications();
+      showToast(t('profile.workerActivated'));
+    },
+    [refreshNotifications, showToast, t]
+  );
+
+  const switchToCustomer = useCallback(async () => {
+    const res = await api.switchToCustomer();
+    setUser(res.user);
+  }, []);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    await api.markAllNotificationsRead();
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUser((prev) => (prev ? { ...prev, unreadNotifications: 0 } : prev));
+  }, []);
+
+  const logout = useCallback(() => {
+    api.clearSessionEmail();
+    setIsSignedOut(true);
+  }, []);
+
+  const login = useCallback(
+    async (payload: { name?: string; email: string }) => {
+      const res = await api.login(payload);
+      setUser(res.user);
+      setIsSignedOut(false);
+      await Promise.all([refreshFavorites(), refreshNotifications()]);
+    },
+    [refreshFavorites, refreshNotifications]
+  );
+
+  return (
+    <AppContext.Provider
+      value={{
+        user,
+        favorites,
+        notifications,
+        loading,
+        isSignedOut,
+        toast,
+        showToast,
+        refreshProfile,
+        refreshFavorites,
+        refreshNotifications,
+        updateName,
+        changeLanguage,
+        toggleFavorite,
+        joinAsWorker,
+        switchToCustomer,
+        markAllNotificationsRead,
+        logout,
+        login,
+      }}
+    >
+      {children}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 lg:bottom-6 right-4 z-50 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white shadow-lg transition-all"
+        >
+          {toast}
+        </div>
+      )}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
