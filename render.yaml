@@ -3,6 +3,8 @@ services:
     name: locallink-ai
     runtime: docker
     dockerfilePath: ./Dockerfile
+    autoDeployTrigger: checksPass
+    healthCheckPath: /api/health
     disk:
       name: locallink-data
       mountPath: /app/data

@@ -41,3 +41,14 @@ frontend code or committed. `GEMINI_MODEL` defaults to `gemini-2.5-flash`.
 User prompts and a limited worker catalog are sent to Google to generate answers and service
 recommendations. Without the key, the rest of the app works and the assistant reports that it
 needs configuration.
+
+## CI/CD
+
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs on pushes to `main` and pull
+requests targeting `main`. It installs dependencies, runs the TypeScript and server syntax
+checks, and builds the frontend. Render is configured with `autoDeployTrigger: checksPass`,
+so a connected Render service deploys a commit only after its GitHub checks pass.
+
+Connect the repository's `render.yaml` as a Render Blueprint and set `GEMINI_API_KEY` in the
+service's secret environment variables. Protect the `main` branch in GitHub if merges should
+also require the CI check.
