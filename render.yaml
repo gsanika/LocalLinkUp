@@ -3,12 +3,9 @@ services:
     name: locallink-ai
     runtime: docker
     dockerfilePath: ./Dockerfile
+    plan: free
     autoDeployTrigger: checksPass
     healthCheckPath: /api/health
-    disk:
-      name: locallink-data
-      mountPath: /app/data
-      sizeGB: 1
     envVars:
       - key: LOCALLINK_DB_PATH
         value: /app/data/locallink.db

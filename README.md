@@ -23,15 +23,16 @@ The server serves the built frontend and API on port `4000`.
 
 ## Deployment
 
-Set `LOCALLINK_DB_PATH` to a persistent volume location, for example:
+For the included free Render preview, `LOCALLINK_DB_PATH` is stored on the service's
+ephemeral filesystem. SQLite data can be lost when the free service restarts, spins down,
+or redeploys.
 
 ```text
 LOCALLINK_DB_PATH=/app/data/locallink.db
 ```
 
-The included `Dockerfile` builds the frontend and runs the Express server. Mount `/app/data`
-as persistent storage so users, bookings, favorites, notifications, and chat messages survive
-deployments and restarts.
+The included `Dockerfile` builds the frontend and runs the Express server. For durable SQLite
+storage, switch the Render service to a paid plan and attach a persistent disk at `/app/data`.
 
 ## AI assistant
 
